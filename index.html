@@ -1,0 +1,202 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kanoodle Checker</title>
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Kanoodle"><link rel="apple-touch-icon" href="icon.png">
+<meta name="claude:search" content="A Kanoodle puzzle checker and solver for the 5 by 11 flat board. Place your pieces on the grid, then check whether the remaining pieces can still fill it, or show a solution.">
+<style>
+:root{--bg:#f6f7f9;--fg:#171a1f;--card:#fff;--hole:#d5d9e0}
+@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#eef0f3;--card:#20242b;--hole:#353b45}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:14px}
+h1{font-size:20px;margin:0 0 4px}p{margin:4px 0 10px;opacity:.75;font-size:14px}
+#board{display:grid;grid-template-columns:repeat(11,1fr);gap:3px;background:var(--card);padding:8px;border-radius:12px}
+#board button{aspect-ratio:1;border:0;border-radius:50%;background:var(--hole);padding:0;min-width:0}
+.row{display:flex;gap:8px;margin:10px 0}.row button{flex:1;padding:12px 4px;border:0;border-radius:10px;background:var(--card);color:var(--fg);font:600 15px system-ui}
+.row .go{background:#2563eb;color:#fff}
+.row button[hidden]{display:none}#board button{color:var(--fg);font:700 14px system-ui}#board button.new{box-shadow:inset 0 0 0 3px var(--fg)}
+#msg{min-height:24px;font-weight:600;text-align:center}
+#tray{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+#tray button{height:76px;background:var(--card);border:3px solid transparent;border-radius:10px;display:grid;place-content:center;gap:2px;padding:0}
+#tray button.sel{border-color:#2563eb}#tray button.used{opacity:.2}
+i{border-radius:50%;pointer-events:none}
+#board,#tray button{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#tray button{height:84px}
+#board button.ghost{box-shadow:inset 0 0 0 3px var(--fg);opacity:.8!important}
+#board button.bad{box-shadow:inset 0 0 0 3px #ef4444}
+#float{position:fixed;display:grid;pointer-events:none;opacity:.9;z-index:9}#float[hidden]{display:none}
+.row button:disabled{opacity:.4}
+</style></head><body><main>
+<h1>Kanoodle Checker</h1>
+<p>Pick a piece, then drag or rotate the preview. Tap <b>Place</b> to lock it in. Tap a placed piece to move it.</p>
+<div id="board"></div>
+<div class="row"><button id="rot">Rotate</button><button id="flp">Flip</button></div>
+<div class="row"><button id="cancel">Remove</button><button id="place" class="go">✓ Place</button></div>
+<div id="tray"></div>
+<div class="row"><button id="chk" class="go">Can it be solved?</button><button id="sol">Show solution</button><button id="clr">Clear</button></div>
+<div id="msg" role="status"></div>
+<div class="row"><button id="apply" class="go" hidden>Make this move</button></div>
+
+</main><script>
+const W=11,H=5;
+const PIECES=[
+['Orange','#f57c1f',['X.','X.','XX']],
+['Red','#d9262c',['XX','XX','X.']],
+['Blue','#1d4ed8',['X.','X.','X.','XX']],
+['Pink','#f4a6c0',['X.','X.','XX','X.']],
+['Green','#15803d',['.X','.X','XX','X.']],
+['White','#e5e7eb',['X.','XX']],
+['Light blue','#38bdf8',['X..','X..','XXX']],
+['Magenta','#d6249f',['X..','XX.','.XX']],
+['Yellow','#facc15',['X.X','XXX']],
+['Purple','#7c3aed',['X','X','X','X']],
+['Lime','#84cc16',['XX','XX']],
+['Gray','#8b929c',['.X.','XXX','.X.']]];
+const cellsOf=s=>s.flatMap((r,y)=>[...r].flatMap((c,x)=>c==='X'?[[x,y]]:[]));
+function norm(c){const mx=Math.min(...c.map(p=>p[0])),my=Math.min(...c.map(p=>p[1]));return c.map(p=>[p[0]-mx,p[1]-my]).sort((a,b)=>a[1]-b[1]||a[0]-b[0]);}
+const turn=c=>norm(c.map(([x,y])=>[-y,x])), flip=c=>norm(c.map(([x,y])=>[-x,y]));
+function orients(c){const m=new Map();let a=norm(c);for(let f=0;f<2;f++){for(let r=0;r<4;r++){m.set(''+a,a);a=turn(a);}a=flip(a);}return [...m.values()];}
+const ORI=PIECES.map(p=>orients(cellsOf(p[2])));
+// every way each piece can sit on the board
+const SPOTS=[];
+ORI.forEach((os,p)=>{for(const o of os)for(let y=0;y<H;y++)for(let x=0;x<W;x++)
+  if(o.every(([a,b])=>a+x<W&&b+y<H))SPOTS.push([55+p,...o.map(([a,b])=>(b+y)*W+a+x)]);});
+// exact cover (Algorithm X with dancing links). Returns a filled board, or null if impossible
+function solve(board){
+  const L=[],R=[],U=[],D=[],C=[],S=[],ROW=[];
+  const node=(c,row)=>{const i=L.length;L[i]=R[i]=U[i]=D[i]=i;C[i]=c;ROW[i]=row;return i;};
+  const root=node(0),head=[],done=new Set();
+  board.forEach((v,i)=>{if(v>=0){done.add(i);done.add(55+v);}});
+  for(let c=0;c<67;c++){if(done.has(c))continue;const h=node(0);C[h]=h;head[c]=h;S[h]=0;L[h]=L[root];R[h]=root;R[L[root]]=h;L[root]=h;}
+  SPOTS.forEach(spot=>{if(spot.some(c=>done.has(c)))return;let first=-1;
+    for(const c of spot){const h=head[c],n=node(h,spot);U[n]=U[h];D[n]=h;D[U[h]]=n;U[h]=n;S[h]++;
+      if(first<0)first=n;else{L[n]=L[first];R[n]=first;R[L[first]]=n;L[first]=n;}}});
+  function cover(c){L[R[c]]=L[c];R[L[c]]=R[c];for(let i=D[c];i!==c;i=D[i])for(let j=R[i];j!==i;j=R[j]){U[D[j]]=U[j];D[U[j]]=D[j];S[C[j]]--;}}
+  function uncover(c){for(let i=U[c];i!==c;i=U[i])for(let j=L[i];j!==i;j=L[j]){S[C[j]]++;U[D[j]]=j;D[U[j]]=j;}L[R[c]]=c;R[L[c]]=c;}
+  const picked=[];
+  function go(){
+    if(R[root]===root)return true;
+    let c=R[root];for(let j=R[c];j!==root;j=R[j])if(S[j]<S[c])c=j;
+    if(!S[c])return false;
+    cover(c);
+    for(let r=D[c];r!==c;r=D[r]){picked.push(ROW[r]);for(let j=R[r];j!==r;j=R[j])cover(C[j]);
+      if(go())return true;
+      picked.pop();for(let j=L[r];j!==r;j=L[j])uncover(C[j]);}
+    uncover(c);return false;
+  }
+  if(!go())return null;
+  const b=board.slice();for(const [pc,...cells] of picked)cells.forEach(i=>b[i]=pc-55);return b;
+}
+// fewest placed pieces to pick up so the rest works; ties go to the smallest pieces
+function moveSets(board){
+  const on=[...new Set(board.filter(v=>v>=0))],size=p=>cellsOf(PIECES[p][2]).length,sets=[[]];
+  for(const p of on)sets.push(...sets.map(s=>[...s,p]));
+  const sum=s=>s.reduce((n,p)=>n+size(p),0);
+  return sets.slice(1).sort((a,b)=>a.length-b.length||sum(a)-sum(b));
+}
+function fix(board,set){return solve(board.map(v=>set.includes(v)?-1:v));}
+const $=id=>document.getElementById(id);
+let board=Array(55).fill(-1),pend=null,drag=null,shown=null,plan=null,job=0;
+try{const s=JSON.parse(localStorage.kanoodle);if(s.length===55)board=s;}catch(e){}
+const ori=ORI.map(o=>o[0]);
+const say=t=>$('msg').textContent=t;
+function draw(){
+  try{localStorage.kanoodle=JSON.stringify(board)}catch(e){}
+  [...$('board').children].forEach((c,i)=>{let v=board[i],faded=false,ring=false,x=false;
+    if(plan){const was=v;if(plan.set.includes(v))v=-1;
+      if(plan.set.includes(plan.result[i])){v=plan.result[i];ring=true;}else if(v<0&&was>=0)x=true;}
+    else if(v<0&&shown){v=shown[i];faded=true;}
+    c.style.background=v>=0?PIECES[v][1]:'';c.style.opacity=faded?.45:1;c.textContent=x?'✕':'';c.classList.toggle('new',ring);
+    c.classList.remove('ghost','bad');
+    c.setAttribute('aria-label',(v>=0?PIECES[v][0]:'empty')+(ring?', new spot':x?', old spot':''));});
+  if(pend)for(const [x,y] of ori[pend.p]){const i=(y+pend.y)*11+x+pend.x,c=$('board').children[i];
+    c.style.background=PIECES[pend.p][1];c.style.opacity=1;c.classList.add(board[i]>=0?'bad':'ghost');}
+  $('apply').hidden=!plan;
+  [...$('tray').children].forEach((btn,p)=>{btn.className=(p===pend?.p?'sel ':'')+(board.includes(p)?'used':'');shape(btn,p,11);});
+  $('rot').disabled=$('flp').disabled=$('cancel').disabled=!pend;
+  $('place').disabled=!ok();
+}
+function shape(el,p,d){el.style.gridTemplateColumns=`repeat(${Math.max(...ori[p].map(c=>c[0]))+1},${d}px)`;el.innerHTML='';
+  for(const [x,y] of ori[p]){const i=document.createElement('i');i.style.cssText=`width:${d}px;height:${d}px;background:${PIECES[p][1]};grid-column:${x+1};grid-row:${y+1}`;el.append(i);}}
+function changed(){job++;shown=plan=null;say('');draw();}
+const fits=(cells,X,Y)=>cells.every(([x,y])=>board[(y+Y)*11+x+X]<0);
+const ok=()=>!!pend&&fits(ori[pend.p],pend.x,pend.y);
+const size=o=>[Math.max(...o.map(c=>c[0]))+1,Math.max(...o.map(c=>c[1]))+1];
+// keep the whole preview on the board
+function move(p,x,y){const [w,h]=size(ori[p]);pend={...pend,p,x:Math.max(0,Math.min(11-w,x)),y:Math.max(0,Math.min(5-h,y))};}
+function hint(){say(ok()?'Drag or rotate it, then tap Place.':'Red means it overlaps. Move or rotate it.');}
+function show(){changed();if(pend)hint();}
+// drop the preview; a piece that was already placed goes back where it was
+function cancel(){const h=pend?.home;if(h){ori[pend.p]=h.o;h.cells.forEach(i=>board[i]=pend.p);}pend=null;}
+function lift(p){ // turn a placed piece back into a preview
+  cancel();const cells=board.flatMap((v,i)=>v===p?[i]:[]),xy=cells.map(i=>[i%11,i/11|0]);
+  ori[p]=norm(xy);board=board.map(v=>v===p?-1:v);
+  pend={p,x:Math.min(...xy.map(c=>c[0])),y:Math.min(...xy.map(c=>c[1])),home:{cells,o:ori[p]}};
+}
+function pick(p){ // from the tray: tap again to rotate
+  if(pend?.p===p)return turnIt(turn);
+  if(board.includes(p))return say('Already on the board. Tap it there to move it.');
+  cancel();const o=ori[p],[w,h]=size(o);let best=null;
+  for(let y=0;y<=5-h&&!best;y++)for(let x=0;x<=11-w;x++)if(fits(o,x,y)){best=[x,y];break;}
+  move(p,...(best||[0,0]));show();
+}
+function turnIt(f){if(!pend)return;const p=pend.p,[w,h]=size(ori[p]),cx=pend.x+w/2,cy=pend.y+h/2,was=''+ori[p];
+  let o=f(ori[p]);if(f===turn)for(let i=0;i<3&&''+o===was;i++)o=turn(o);
+  ori[p]=o;const [W2,H2]=size(o);move(p,Math.round(cx-W2/2),Math.round(cy-H2/2));show();}
+const pitch=()=>{const a=$('board').children[0].getBoundingClientRect(),b=$('board').children[1].getBoundingClientRect();return {a,d:b.left-a.left,s:a.width};};
+const inPend=i=>pend&&ori[pend.p].some(([x,y])=>(y+pend.y)*11+x+pend.x===i);
+function press(e,d){if(e.button>0||plan||!e.isPrimary)return;e.preventDefault();drag={...d,id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};}
+addEventListener('pointermove',e=>{
+  if(!drag||e.pointerId!==drag.id)return;
+  if(!drag.moved){
+    if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<8)return;
+    if(drag.cell===undefined){ // from the tray
+      if(board.includes(drag.p))return;
+      cancel();const [w,h]=size(ori[drag.p]);drag.grab=[(w-1)/2,h-1];
+    }else{
+      if(!inPend(drag.cell)){if(board[drag.cell]<0)return;lift(board[drag.cell]);}
+      drag.p=pend.p;drag.grab=[drag.cell%11-pend.x,(drag.cell/11|0)-pend.y];
+    }
+    drag.moved=true;changed();
+  }
+  const {a,d,s}=pitch(),up=drag.cell===undefined&&e.pointerType!=='mouse'?d*1.5:0;
+  const col=(e.clientX-a.left-s/2)/d,row=(e.clientY-up-a.top-s/2)/d;
+  drag.off=col<-1.5||col>11.5||row<-2.5||row>6;
+  if(drag.off){if(!pend?.home)pend=null;}else move(drag.p,Math.round(col-drag.grab[0]),Math.round(row-drag.grab[1]));
+  draw();
+},{passive:false});
+function release(e){
+  if(!drag||e.pointerId!==drag.id)return;const t=drag;drag=null;
+  if(t.moved){if(t.off&&e.type!=='pointercancel')pend=null;return show();}
+  if(e.type==='pointercancel')return;
+  if(t.cell===undefined)return pick(t.p);
+  const i=t.cell;
+  if(inPend(i))return turnIt(turn);
+  if(board[i]>=0){lift(board[i]);return show();}
+  if(!pend)return say('Pick a piece below first.');
+  const [w,h]=size(ori[pend.p]);move(pend.p,Math.round(i%11-(w-1)/2),Math.round((i/11|0)-(h-1)/2));show();
+}
+addEventListener('pointerup',release);addEventListener('pointercancel',release);
+for(let i=0;i<55;i++){const b=document.createElement('button');
+  b.onpointerdown=e=>press(e,{cell:i});
+  // keyboard activation only; pointers are handled above
+  b.onclick=e=>{if(plan){plan=null;say('');return draw();}if(!e.detail){drag={cell:i,id:0};release({pointerId:0});}};$('board').append(b);}
+PIECES.forEach((p,i)=>{const b=document.createElement('button');b.setAttribute('aria-label',p[0]);
+  b.onpointerdown=e=>press(e,{p:i});b.onclick=e=>{if(plan){plan=null;pick(i);}else if(!e.detail)pick(i);};$('tray').append(b);});
+$('rot').onclick=()=>turnIt(turn);
+$('flp').onclick=()=>turnIt(flip);
+$('place').onclick=()=>{if(!ok())return;ori[pend.p].forEach(([x,y])=>board[(y+pend.y)*11+x+pend.x]=pend.p);pend=null;changed();};
+$('cancel').onclick=()=>{pend=null;changed();};
+$('clr').onclick=()=>{board.fill(-1);pend=null;changed();};
+const NAMES=set=>set.map(p=>PIECES[p][0]).join(' + ');
+function run(reveal){cancel();const id=++job;shown=plan=null;say('Checking…');draw();
+  setTimeout(()=>{if(id!==job)return;const r=solve(board);
+    if(r){say('✅ Yes, it can be solved!');if(reveal){shown=r;draw();}return;}
+    const sets=moveSets(board);let k=0;say('No solution as is. Finding the smallest fix…');
+    (function step(){if(id!==job)return;const t=Date.now();
+      while(k<sets.length&&Date.now()-t<80){const set=sets[k++],res=fix(board,set);
+        if(res){plan={set,result:res};say(`❌ Not as is. Move ${set.length} piece${set.length>1?'s':''}: ${NAMES(set)} to the ringed spots.`);return draw();}}
+      setTimeout(step,0);})();
+  },30);}
+$('chk').onclick=()=>run(false);$('sol').onclick=()=>run(true);
+$('apply').onclick=()=>{const {set,result}=plan;board=board.map((v,i)=>set.includes(result[i])?result[i]:set.includes(v)?-1:v);changed();say('✅ Moved. It can be solved now.');};
+draw();
+</script><script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});</script></body></html>
